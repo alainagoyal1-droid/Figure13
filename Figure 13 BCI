@@ -1,0 +1,96 @@
+library(tidyverse)
+library(readxl)
+
+# Loading data
+df <- read_excel("Scopus_Data_Extraction__Dupes_Highlighted_Pink_.xlsx")
+
+# Preparing variables
+df <- df %>%
+  mutate(
+    Index_Keywords = replace_na(`Index Keywords`, ""),
+    Author_Keywords = replace_na(`Author Keywords`, ""),
+    all_kw = tolower(paste(Index_Keywords, Author_Keywords)),
+    text   = tolower(paste(Title, all_kw)),
+
+    # Condition classification from title + keywords
+    Condition = case_when(
+      str_detect(text, "stroke|hemiparesis|cerebrovascular")                              ~ "Stroke",
+      str_detect(text, "phantom limb|amputation|amputee")                                 ~ "Phantom Limb/Amputation",
+      str_detect(text, "spinal cord|paraplegia|tetraplegia|paraplegic|tetraplegic|quadriplegia") ~ "SCI/Paraplegia/Tetraplegia",
+      str_detect(text, "parkinson|multiple sclerosis")                                    ~ "Parkinson's/MS",
+      str_detect(text, "neuropathic pain|central pain|chronic pain|nociceptive pain")     ~ "Neuropathic Pain",
+      TRUE                                                                                 ~ "Other/Mixed"
+    ),
+
+    # Demographic proxy from MeSH/index keywords
+    Reports_Sex = as.integer(str_detect(all_kw, "\\bmale\\b|\\bfemale\\b")),
+    Reports_Age = as.integer(str_detect(all_kw, "aged|\\badult\\b|middle aged|young adult|elderly")),
+
+    # Year bins
+    Year_Bin = cut(Year,
+                   breaks = c(2009, 2013, 2017, 2021, 2026),
+                   labels = c("2010-2013", "2014-2017", "2018-2021", "2022-2026"),
+                   include.lowest = TRUE)
+  )
+
+# Aggregating
+summary_df <- df %>%
+  group_by(Year_Bin, Condition) %>%
+  summarise(
+    n       = n(),
+    pct_sex = mean(Reports_Sex) * 100,
+    pct_age = mean(Reports_Age) * 100,
+    .groups = "drop"
+  ) %>%
+  pivot_longer(cols = c(pct_sex, pct_age),
+               names_to  = "Demographic",
+               values_to = "Pct") %>%
+  mutate(
+    Demographic = recode(Demographic, pct_sex = "Sex Reported", pct_age = "Age Reported"),
+    Condition   = factor(Condition,
+                         levels = c("Stroke", "SCI/Paraplegia/Tetraplegia",
+                                    "Phantom Limb/Amputation", "Neuropathic Pain",
+                                    "Parkinson's/MS", "Other/Mixed"))
+  )
+
+# Plotting
+palette <- c(
+  "Stroke"                    = "#E63946",
+  "SCI/Paraplegia/Tetraplegia"= "#2176AE",
+  "Phantom Limb/Amputation"   = "#F4A261",
+  "Neuropathic Pain"          = "#8338EC",
+  "Parkinson's/MS"            = "#06A77D",
+  "Other/Mixed"               = "#888888"
+)
+
+p <- ggplot(summary_df,
+            aes(x = Year_Bin, y = Pct,
+                color = Condition, group = Condition)) +
+  geom_line(linewidth = 1.2, na.rm = TRUE) +
+  geom_point(aes(size = n), na.rm = TRUE) +
+  scale_size_continuous(name = "# Studies", range = c(2, 7)) +
+  scale_color_manual(values = palette, name = "Condition") +
+  scale_y_continuous(limits = c(0, 110),
+                     breaks = seq(0, 100, 25),
+                     labels = scales::label_percent(scale = 1)) +
+  facet_wrap(~ Demographic, ncol = 2) +
+  labs(
+    title    = "Figure 13. Demographic Reporting by Year \u00d7 Condition",
+    subtitle = "Percentage of BCI studies reporting participant demographics\n(derived from Scopus MeSH index keywords; point size \u221d # studies)",
+    x        = "Publication Period",
+    y        = "% of Studies Reporting Demographic",
+    caption  = "Conditions with n < 2 per period appear as single points."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 13),
+    plot.subtitle    = element_text(size = 9.5, color = "grey40"),
+    strip.text       = element_text(face = "bold", size = 11),
+    axis.text.x      = element_text(angle = 30, hjust = 1),
+    legend.position  = "bottom",
+    legend.title     = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+ggsave("Figure13_Demographic_Reporting_by_Year_Condition.png",
+       plot = p, width = 12, height = 6, dpi = 300, bg = "white")
